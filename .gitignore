@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+*.pth
+*.tar.gz
+*.zip
+*.csv
+*.pdf
+RESIDE-6K/
+training_data_captures/
