@@ -17,8 +17,6 @@ import numpy as np
 import torch
 import torchvision
 from PIL import Image
-from skimage.metrics import peak_signal_noise_ratio as psnr
-from skimage.metrics import structural_similarity as ssim
 
 from lightdehazeNet import LightDehaze_Net
 
@@ -29,11 +27,42 @@ def load_image(path, size):
     return torch.from_numpy(arr).float().permute(2, 0, 1)
 
 
+def ssim_np(a, b, win=7, k1=0.01, k2=0.03, data_range=1.0):
+    """Mean SSIM, same defaults as skimage (7x7 uniform window, sample covariance). a, b: HxWxC in [0,1]."""
+    a = np.ascontiguousarray(a, dtype=np.float64)
+    b = np.ascontiguousarray(b, dtype=np.float64)
+
+    def box(x):  # mean over all fully-inside win x win windows, per channel
+        for ax in (0, 1):
+            c = np.cumsum(x, axis=ax)
+            z = np.zeros_like(np.take(c, [0], axis=ax))
+            c = np.concatenate([z, c], axis=ax)
+            n = x.shape[ax]
+            x = np.take(c, range(win, n + 1), axis=ax) - np.take(c, range(0, n - win + 1), axis=ax)
+        return x / (win * win)
+
+    ux, uy = box(a), box(b)
+    cov_norm = (win * win) / (win * win - 1.0)
+    vx = cov_norm * (box(a * a) - ux * ux)
+    vy = cov_norm * (box(b * b) - uy * uy)
+    vxy = cov_norm * (box(a * b) - ux * uy)
+    c1, c2 = (k1 * data_range) ** 2, (k2 * data_range) ** 2
+    s = ((2 * ux * uy + c1) * (2 * vxy + c2)) / ((ux ** 2 + uy ** 2 + c1) * (vx + vy + c2))
+    return float(s.mean())
+
+
+def psnr_np(a, b):
+    mse = float(np.mean((np.asarray(a, np.float64) - np.asarray(b, np.float64)) ** 2))
+    return float("inf") if mse == 0 else 10.0 * np.log10(1.0 / mse)
+
+
 def metrics(a, b):
-    """a, b: CHW float tensors in [0, 1]."""
-    a = np.clip(a.permute(1, 2, 0).numpy(), 0, 1)
-    b = np.clip(b.permute(1, 2, 0).numpy(), 0, 1)
-    return psnr(b, a, data_range=1.0), ssim(b, a, channel_axis=2, data_range=1.0)
+    """a, b: CHW float tensors in [0, 1]. Returns (PSNR dB, SSIM)."""
+    a = np.clip(a.permute(1, 2, 0).numpy().astype(np.float64), 0, 1)
+    b = np.clip(b.permute(1, 2, 0).numpy().astype(np.float64), 0, 1)
+    s = ssim_np(a, b)
+    assert -1.0 <= s <= 1.0, f"SSIM out of range: {s}"
+    return psnr_np(a, b), s
 
 
 def main():
