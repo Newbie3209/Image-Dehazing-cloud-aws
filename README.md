@@ -8,28 +8,25 @@ Hazy images lose contrast and colour. Given one hazy photo, the model predicts a
 
 ```mermaid
 flowchart LR
-    subgraph Local["Developer machine"]
-        D[RESIDE-6K<br/>6000 train pairs] -->|aws s3 sync| S3
-        L[launch_full_training.py<br/>SageMaker SDK v3] -->|CreateTrainingJob| SM
+    subgraph Train["Training (SageMaker)"]
+        S3D[(S3<br/>RESIDE-6K train GT + hazy)] --> TJ[Training job<br/>ml.g4dn.xlarge GPU<br/>PyTorch 2.3]
+        TJ --> S3M[(S3<br/>model.tar.gz)]
     end
-    subgraph AWS["AWS (ap-south-1)"]
-        S3[(S3 bucket<br/>reside-6k/train/GT + hazy)]
-        SM[SageMaker Training Job<br/>ml.g4dn.xlarge, 1x T4 GPU<br/>PyTorch 2.3 container]
-        OUT[(S3 output<br/>model.tar.gz)]
-        S3 -->|training channel| SM
-        SM -->|model.pth + metrics| OUT
+    subgraph Serve["Serving (ap-south-1)"]
+        S3M -->|repackage with inference.py| EP[SageMaker real-time endpoint<br/>ml.m5.large CPU]
+        ECR[(ECR<br/>dehaze-app image)] --> FG[ECS Fargate task<br/>Streamlit app :8501]
+        FG -->|boto3 InvokeEndpoint<br/>via IAM task role| EP
     end
-    OUT -->|download weights| W[trained_weights/*.pth]
-    W --> APP[Streamlit app<br/>Docker image]
-    APP -->|push| ECR[(Amazon ECR)]
-    ECR -->|deploy| ECS[ECS Fargate<br/>port 8501]
-    U[User browser] -->|upload hazy image| ECS
+    U[User browser] -->|upload hazy image| FG
 ```
 
 1. **Data**: RESIDE-6K hazy/clear pairs are uploaded to S3.
-2. **Training**: a SageMaker job pulls the PyTorch GPU container, installs `sagemaker_source/requirements.txt`, mounts the S3 data as the `training` channel and runs `training_sagemaker.py`.
-3. **Artifacts**: the job writes `model.pth` and loss/PSNR/SSIM JSON files to S3.
-4. **Serving**: `deployment_code/` loads the weights into a CPU-only Streamlit app. The container is built from `DockerFile`, pushed to ECR and run on ECS Fargate (1 vCPU / 3 GB, port 8501).
+2. **Training**: a SageMaker job pulls the PyTorch GPU container, mounts the S3 data as the `training` channel and runs `training_sagemaker.py`. It writes `model.pth` plus loss/PSNR/SSIM JSON files to S3.
+3. **Model serving**: `model.pth` is repackaged with a custom `inference.py` (`deployment_code/sagemaker_endpoint/`) and deployed as a real-time SageMaker endpoint on one CPU instance (the model is tiny, so no GPU is needed).
+4. **App**: the Streamlit app in `deployment_code/` is built into a Docker image, pushed to ECR and run on ECS Fargate (1 vCPU / 3 GB, port 8501). It resizes the upload (max 1600 px, to stay under the 6 MB payload limit) and calls the endpoint with boto3. The Fargate task authenticates through an IAM task role limited to `sagemaker:InvokeEndpoint` on that one endpoint, so no AWS keys are stored in the container. The security group exposes port 8501 to a single IP only.
+5. **Cost control**: the endpoint and Fargate task are billed hourly, so both are deleted/stopped when not in use. The endpoint config and ECR image are kept, and the stack can be brought back in about 10-15 minutes.
+
+The app can also run the model locally from `.pth` weights, without AWS.
 
 ## Model
 
@@ -75,6 +72,31 @@ Two training entry points exist:
 
 PSNR and SSIM are computed on the first image of each batch, to keep the training loop fast.
 
+## Results
+
+Validation metrics from the 30-epoch SageMaker run (600 held-out images from the 90/10 split, averaged over the validation batches of each epoch; PSNR/SSIM are computed on the first image of each batch):
+
+| Epoch | Train loss (MSE) | Val loss (MSE) | Val PSNR (dB) | Val SSIM |
+|---|---|---|---|---|
+| 1 | 0.0371 | 0.0214 | 18.68 | 0.811 |
+| 8 | 0.0170 | 0.0184 | 20.27 | 0.838 |
+| 16 | 0.0163 | 0.0176 | 20.35 | 0.833 |
+| 30 | 0.0157 | 0.0172 | 20.61 | 0.836 |
+
+- Learning is fast in the first 8 epochs. After roughly epoch 14-16 validation loss flattens (0.0172-0.0184), while training loss keeps creeping down. This is mild overfitting, and later epochs add little.
+- Only the final model is saved (no per-epoch checkpoints).
+- Qualitatively, outputs are visibly less hazy but tend to be darker overall, with some shadow detail lost in trees and buildings.
+- Test-set results on the 1000 RESIDE-6K test images can be produced with `training_codes/evaluate.py` (see below). They are not reported here yet.
+
+### Evaluate on the test set
+
+```bash
+cd training_codes
+python3 evaluate.py --weights <model.pth> --hazy <RESIDE-6K/test/hazy> --gt <RESIDE-6K/test/GT>
+```
+
+This reports mean PSNR/SSIM of the dehazed output and of the raw hazy input (baseline), and saves per-image scores and sample strips to `eval_results/`.
+
 ## Repository layout
 
 ```
@@ -85,10 +107,12 @@ training_codes/
   training_sagemaker.py      SageMaker training script
   launch_smoke_test.py       1-epoch SageMaker test job
   launch_full_training.py    30-epoch SageMaker job
+  evaluate.py                PSNR/SSIM on the test set
   sagemaker_source/          exactly what gets uploaded to SageMaker
 deployment_code/
-  app.py                     Streamlit app
+  app.py                     Streamlit app (local model or SageMaker endpoint)
   DockerFile, requirements.txt
+  sagemaker_endpoint/        inference.py used by the SageMaker endpoint
 ```
 
 ## How to run
