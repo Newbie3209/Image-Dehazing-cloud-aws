@@ -11,6 +11,7 @@ Example:
 import argparse
 import csv
 import json
+import math
 import os
 
 import numpy as np
@@ -21,48 +22,40 @@ from PIL import Image
 from lightdehazeNet import LightDehaze_Net
 
 
+def mean(xs):
+    return sum(xs) / len(xs)
+
+
 def load_image(path, size):
     img = Image.open(path).convert("RGB").resize(size, Image.Resampling.LANCZOS)
     arr = np.asarray(img) / 255.0
     return torch.from_numpy(arr).float().permute(2, 0, 1)
 
 
-def ssim_np(a, b, win=7, k1=0.01, k2=0.03, data_range=1.0):
-    """Mean SSIM, same defaults as skimage (7x7 uniform window, sample covariance). a, b: HxWxC in [0,1]."""
-    a = np.ascontiguousarray(a, dtype=np.float64)
-    b = np.ascontiguousarray(b, dtype=np.float64)
-
-    def box(x):  # mean over all fully-inside win x win windows, per channel
-        for ax in (0, 1):
-            c = np.cumsum(x, axis=ax)
-            z = np.zeros_like(np.take(c, [0], axis=ax))
-            c = np.concatenate([z, c], axis=ax)
-            n = x.shape[ax]
-            x = np.take(c, range(win, n + 1), axis=ax) - np.take(c, range(0, n - win + 1), axis=ax)
-        return x / (win * win)
-
-    ux, uy = box(a), box(b)
-    cov_norm = (win * win) / (win * win - 1.0)
-    vx = cov_norm * (box(a * a) - ux * ux)
-    vy = cov_norm * (box(b * b) - uy * uy)
-    vxy = cov_norm * (box(a * b) - ux * uy)
-    c1, c2 = (k1 * data_range) ** 2, (k2 * data_range) ** 2
-    s = ((2 * ux * uy + c1) * (2 * vxy + c2)) / ((ux ** 2 + uy ** 2 + c1) * (vx + vy + c2))
-    return float(s.mean())
+def _pool(x, win=7):
+    return torch.nn.functional.avg_pool2d(x.unsqueeze(0), win, 1).squeeze(0)
 
 
-def psnr_np(a, b):
-    mse = float(np.mean((np.asarray(a, np.float64) - np.asarray(b, np.float64)) ** 2))
-    return float("inf") if mse == 0 else 10.0 * np.log10(1.0 / mse)
+def metrics(a, b, win=7, k1=0.01, k2=0.03):
+    """a, b: CHW float tensors in [0, 1]. Returns (PSNR dB, SSIM).
 
-
-def metrics(a, b):
-    """a, b: CHW float tensors in [0, 1]. Returns (PSNR dB, SSIM)."""
-    a = np.clip(a.permute(1, 2, 0).numpy().astype(np.float64), 0, 1)
-    b = np.clip(b.permute(1, 2, 0).numpy().astype(np.float64), 0, 1)
-    s = ssim_np(a, b)
-    assert -1.0 <= s <= 1.0, f"SSIM out of range: {s}"
-    return psnr_np(a, b), s
+    SSIM uses the same defaults as scikit-image (7x7 uniform window, sample
+    covariance, valid region only) but is computed in torch float64. NumPy-based
+    versions gave wrong values on Python 3.14 + NumPy 1.26, so none is used here.
+    """
+    a = a.detach().clamp(0, 1).double()
+    b = b.detach().clamp(0, 1).double()
+    mse = float(((a - b) ** 2).mean())
+    p = float("inf") if mse == 0 else 10.0 * math.log10(1.0 / mse)
+    ux, uy = _pool(a, win), _pool(b, win)
+    k = (win * win) / (win * win - 1.0)
+    vx = k * (_pool(a * a, win) - ux * ux)
+    vy = k * (_pool(b * b, win) - uy * uy)
+    vxy = k * (_pool(a * b, win) - ux * uy)
+    c1, c2 = k1 ** 2, k2 ** 2
+    s = float((((2 * ux * uy + c1) * (2 * vxy + c2)) / ((ux ** 2 + uy ** 2 + c1) * (vx + vy + c2))).mean())
+    assert -1.0 - 1e-6 <= s <= 1.0 + 1e-6, f"SSIM out of range: {s}"
+    return p, s
 
 
 def main():
@@ -106,19 +99,19 @@ def main():
                 strip = torch.stack([hazy, out.clamp(0, 1), gt])
                 torchvision.utils.save_image(strip, os.path.join(args.out, "samples", f"{os.path.splitext(n)[0]}_hazy_dehazed_gt.jpg"))
             if i % 100 == 0 or i == len(names):
-                print(f"[{i}/{len(names)}] running mean PSNR {np.mean([r[1] for r in rows]):.3f} SSIM {np.mean([r[2] for r in rows]):.4f}")
+                print(f"[{i}/{len(names)}] running mean PSNR {mean([r[1] for r in rows]):.3f} SSIM {mean([r[2] for r in rows]):.4f}")
 
     with open(os.path.join(args.out, "per_image.csv"), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["image", "psnr", "ssim", "hazy_psnr", "hazy_ssim"])
         w.writerows(rows)
 
-    arr = np.array([r[1:] for r in rows])
+    cols = list(zip(*[r[1:] for r in rows]))
     summary = {
         "images": len(rows),
         "weights": os.path.basename(args.weights),
-        "dehazed": {"psnr_mean": float(arr[:, 0].mean()), "ssim_mean": float(arr[:, 1].mean())},
-        "hazy_baseline": {"psnr_mean": float(arr[:, 2].mean()), "ssim_mean": float(arr[:, 3].mean())},
+        "dehazed": {"psnr_mean": mean(cols[0]), "ssim_mean": mean(cols[1])},
+        "hazy_baseline": {"psnr_mean": mean(cols[2]), "ssim_mean": mean(cols[3])},
     }
     with open(os.path.join(args.out, "summary.json"), "w") as f:
         json.dump(summary, f, indent=2)
