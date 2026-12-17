@@ -8,3 +8,4 @@ __pycache__/
 *.pdf
 RESIDE-6K/
 training_data_captures/
+!results/per_image.csv
