@@ -1,0 +1,12 @@
+{
+  "images": 1000,
+  "weights": "model.pth",
+  "dehazed": {
+    "psnr_mean": 20.769119237227457,
+    "ssim_mean": 0.8563482716295349
+  },
+  "hazy_baseline": {
+    "psnr_mean": 13.95803023730533,
+    "ssim_mean": 0.7500815197794632
+  }
+}

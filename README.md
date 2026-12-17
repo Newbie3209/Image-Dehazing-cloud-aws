@@ -98,6 +98,17 @@ Final `model.pth` (epoch 30) on all 1000 RESIDE-6K test images, resized to 480x6
 
 The model gains about 6.8 dB PSNR and 0.106 SSIM over the untouched hazy images. Test PSNR (20.77) is close to the validation PSNR (20.6), so there is no sign of a train/test gap. Per-image scores and sample images come from `evaluate.py` (below).
 
+### Sample outputs
+
+Each image shows, left to right: **hazy input | Light-DehazeNet output | ground truth** (test-set images, 480x640 each). More are in `results/samples/`; per-image scores are in `results/per_image.csv` and the summary in `results/summary.json`.
+
+![0001](results/samples/0001_0.8_0.2_hazy_dehazed_gt.jpg)
+![0004](results/samples/0004_0.9_0.12_hazy_dehazed_gt.jpg)
+![0007](results/samples/0007_0.9_0.16_hazy_dehazed_gt.jpg)
+![0010](results/samples/0010_0.95_0.16_hazy_dehazed_gt.jpg)
+
+The model removes most of the haze and restores colour and contrast (first image). Known weaknesses visible here: outputs can be darker than the ground truth, and there are slight halos around some object edges (for example the person and dogs in the third image).
+
 ### Evaluate on the test set
 
 ```bash
@@ -119,6 +130,7 @@ training_codes/
   launch_full_training.py    30-epoch SageMaker job
   evaluate.py                PSNR/SSIM on the test set
   sagemaker_source/          exactly what gets uploaded to SageMaker
+results/                     evaluation output: sample images, per-image scores, summary
 deployment_code/
   app.py                     Streamlit app (local model or SageMaker endpoint)
   DockerFile, requirements.txt
