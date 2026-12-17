@@ -86,7 +86,17 @@ Validation metrics from the 30-epoch SageMaker run (600 held-out images from the
 - Learning is fast in the first 8 epochs. After roughly epoch 14-16 validation loss flattens (0.0172-0.0184), while training loss keeps creeping down. This is mild overfitting, and later epochs add little.
 - Only the final model is saved (no per-epoch checkpoints).
 - Qualitatively, outputs are visibly less hazy but tend to be darker overall, with some shadow detail lost in trees and buildings.
-- Test-set results on the 1000 RESIDE-6K test images can be produced with `training_codes/evaluate.py` (see below). They are not reported here yet.
+
+### Test-set results
+
+Final `model.pth` (epoch 30) on all 1000 RESIDE-6K test images, resized to 480x640, full-image PSNR/SSIM:
+
+| | PSNR (dB) | SSIM |
+|---|---|---|
+| Hazy input (no dehazing) | 13.96 | 0.750 |
+| Light-DehazeNet (ours) | 20.77 | 0.856 |
+
+The model gains about 6.8 dB PSNR and 0.106 SSIM over the untouched hazy images. Test PSNR (20.77) is close to the validation PSNR (20.6), so there is no sign of a train/test gap. Per-image scores and sample images come from `evaluate.py` (below).
 
 ### Evaluate on the test set
 
@@ -95,7 +105,7 @@ cd training_codes
 python3 evaluate.py --weights <model.pth> --hazy <RESIDE-6K/test/hazy> --gt <RESIDE-6K/test/GT>
 ```
 
-This reports mean PSNR/SSIM of the dehazed output and of the raw hazy input (baseline), and saves per-image scores and sample strips to `eval_results/`.
+PSNR and SSIM are computed in PyTorch (NumPy-based SSIM gave invalid values on Python 3.14 with NumPy 1.26, so Python 3.11/3.12 is recommended). This reports mean PSNR/SSIM of the dehazed output and of the raw hazy input (baseline), and saves per-image scores and sample strips to `eval_results/`.
 
 ## Repository layout
 
